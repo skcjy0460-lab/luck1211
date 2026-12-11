@@ -28,6 +28,10 @@ MIN_H = 1350      # 카드 최소 높이 (4:5)
 
 DEFAULT_MODELS = ["gemini-3.6-flash", "gemini-3.5-flash-lite"]
 
+# 띠별 운세에 표시할 출생연도 범위 (성인만 표시)
+MIN_BIRTH_YEAR = 1948   # 가장 윗세대 (원하면 1960 등으로 변경)
+ADULT_AGE = 19          # 만 19세 미만(미성년)은 제외
+
 # ───────────────────────── 데이터 ─────────────────────────
 ZODIAC_NAMES = ["쥐", "소", "호랑이", "토끼", "용", "뱀", "말", "양", "원숭이", "닭", "개", "돼지"]
 ZODIAC_ASCII = ["rat", "ox", "tiger", "rabbit", "dragon", "snake", "horse", "sheep", "monkey", "rooster", "dog", "pig"]
@@ -62,9 +66,18 @@ THEMES = {
 }
 
 
+def _max_birth_year() -> int:
+    try:
+        from zoneinfo import ZoneInfo
+        this_year = dt.datetime.now(ZoneInfo("Asia/Seoul")).year
+    except Exception:
+        this_year = dt.date.today().year
+    return this_year - ADULT_AGE
+
+
 def years_list(i: int):
-    """i번째 띠(쥐=0)의 출생연도 목록 (1948 ~ 올해 이전 출생)"""
-    return [y for y in range(1948, 2027) if (y - 4) % 12 == i]
+    """i번째 띠(쥐=0)의 출생연도 목록 (MIN_BIRTH_YEAR ~ 성인 최연소 출생연도)"""
+    return [y for y in range(MIN_BIRTH_YEAR, _max_birth_year() + 1) if (y - 4) % 12 == i]
 
 
 def years_for(i: int) -> str:
