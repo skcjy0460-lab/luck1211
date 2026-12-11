@@ -62,9 +62,13 @@ THEMES = {
 }
 
 
+def years_list(i: int):
+    """i번째 띠(쥐=0)의 출생연도 목록 (1948 ~ 올해 이전 출생)"""
+    return [y for y in range(1948, 2027) if (y - 4) % 12 == i]
+
+
 def years_for(i: int) -> str:
-    ys = [y for y in range(1948, 2032) if (y - 4) % 12 == i]
-    return "·".join(f"{y % 100:02d}" for y in ys) + "년생"
+    return "·".join(f"{y % 100:02d}" for y in years_list(i)) + "년생"
 
 
 def get_signs(kind: str):
@@ -73,7 +77,7 @@ def get_signs(kind: str):
     if kind == "zodiac":
         for i, n in enumerate(ZODIAC_NAMES):
             out.append(dict(name=f"{n}띠", ascii=ZODIAC_ASCII[i], emoji=ZODIAC_EMOJI[i], badge=None,
-                            sub=years_for(i), prompt_sub=years_for(i)))
+                            sub=years_for(i), prompt_sub=years_for(i), years=years_list(i)))
     else:
         for n, a, e, b, rng in STAR_DATA:
             out.append(dict(name=n, ascii=a, emoji=e, badge=b, sub=rng, prompt_sub=rng))
@@ -284,7 +288,9 @@ def _fonts(long_):
     return dict(pill=get_font(30), head=get_font(64, True), name=get_font(78, True), sub=get_font(30),
                 title=get_font(46, True), body=get_font(body), body_size=body, label=get_font(30, True),
                 chip=get_font(28, True), tipl=get_font(22, True), tip=get_font(30),
-                foot=get_font(34, True), disc=get_font(24))
+                foot=get_font(34, True), disc=get_font(24),
+                lead=get_font(32), lead_size=32, yr=get_font(32 if not long_ else 29),
+                yr_size=32 if not long_ else 29, yrlabel=get_font(26, True))
 
 
 def content_flow(ctx, f, base, d, y0):
@@ -305,17 +311,36 @@ def content_flow(ctx, f, base, d, y0):
         d.line([(cx - 60, y), (cx + 60, y)], fill=th["accent2"], width=4)
     y += 28
 
-    lh = int(f["body_size"] * 1.55)
-    for ln in wrap(item["body"], f["body"], tw):
+    is_z = bool(ctx["sign"].get("years"))
+    body_font = f["lead"] if is_z else f["body"]
+    lh = int((f["lead_size"] if is_z else f["body_size"]) * 1.55)
+    for ln in wrap(item["body"], body_font, tw):
         if d:
-            if long_:
-                d.text((xl, y), ln, font=f["body"], fill=th["ink"], anchor="lt")
+            if long_ and not is_z:
+                d.text((xl, y), ln, font=body_font, fill=th["ink"], anchor="lt")
             else:
-                d.text((cx, y), ln, font=f["body"], fill=th["ink"], anchor="mt")
+                d.text((cx, y), ln, font=body_font, fill=th["ink"], anchor="mt")
         y += lh
     y += 30
 
-    if long_:
+    if is_z:
+        # 출생연도별 개별 운세
+        tx, tww = xl + 176, tw - 176
+        ylh = int(f["yr_size"] * 1.5)
+        for yr in item["years"]:
+            lines = wrap(yr["text"], f["yr"], tww)
+            rh = max(len(lines) * ylh, 84)
+            if d:
+                rrect(base, (xl, y, xl + 150, y + 46), 23, _hex(th["accent"]) + (255,))
+                d.text((xl + 75, y + 23), yr["label"], font=f["yrlabel"], fill="#ffffff", anchor="mm")
+                draw_stars(d, xl + 24, y + 68, int(yr["score"]), 9, 3, th["star"], th["star_off"])
+                for k, ln in enumerate(lines):
+                    d.text((tx, y + k * ylh), ln, font=f["yr"], fill=th["ink"], anchor="lt")
+                d.line([(xl, y + rh + 10), (xl + tw, y + rh + 10)], fill=_hex(th["chip"]), width=2)
+            y += rh + 22
+        y += 8
+
+    if long_ and not is_z:
         cols = [xl, xl + tw // 2 + 10]
         order = ["재물", "애정", "건강", "직장"]
         for r in range(2):
@@ -327,6 +352,7 @@ def content_flow(ctx, f, base, d, y0):
                     draw_stars(d, cols[c] + 90, y + 30, sc, 13, 5, th["star"], th["star_off"])
             y += 64
         y += 22
+    if long_:
         tip = item.get("tip", "").strip()
         if tip:
             tl = wrap(tip, f["tip"], tw - 56)[:3]
@@ -482,39 +508,64 @@ def norm_key(s: str) -> str:
 
 
 def build_prompt(kind, length, date, signs):
-    kind_label = "띠별" if kind == "zodiac" else "별자리별"
+    n = len(signs)
     wd = "월화수목금토일"[date.weekday()]
-    listing = "\n".join(f"- {s['name']} ({s['prompt_sub']})" for s in signs)
-    if length == "short":
-        len_rule = ('· title: 12~20자의 한 줄 요약\n'
-                    '· body: 딱 2문장, 공백 포함 70~100자. 짧고 임팩트 있게\n'
-                    '· scores: {"총운": 1~5 정수}\n'
+    common = f"""- 말투는 다정하고 가벼운 ~해요 체, 전체적으로 긍정적이고 따뜻하게.
+- 모든 문장, 표현, 행운 요소(색/숫자/아이템)가 서로 겹치지 않게 전부 다르게 쓸 것. 복사한 듯 비슷한 문장 금지.
+- 의학·투자·법률에 대한 단정적 조언, 불안 조장, 불행 단정 금지. 안 좋은 운도 "~만 조심하면 괜찮아요"처럼 조언으로 마무리.
+- 점수는 한쪽으로 몰리지 않게 분산 (1~5 정수).
+- 이모지·특수기호(♥, ★ 등) 사용 금지. 순수 한글/숫자/기본 문장부호만 사용."""
+    if kind == "zodiac":
+        listing = "\n".join(
+            f"- {s['name']}: " + ", ".join(f"{y}년생(약 {date.year - y}세)" for y in s["years"]) for s in signs)
+        if length == "short":
+            rule = ('· title: 띠 전체 한 줄 요약 12~20자\n'
+                    '· body: 띠 총평 1문장 30~50자\n'
+                    '· scores: {"총운": 1~5}\n'
+                    '· years: 위 목록의 모든 출생연도 각각 {"year": 출생연도(4자리 정수), "score": 1~5, "text": 딱 1문장 30~45자}\n'
                     '· lucky_color, lucky_color_hex(#RRGGBB), lucky_number(1~99 정수)')
+        else:
+            rule = ('· title: 띠 전체 한 줄 요약 12~22자\n'
+                    '· body: 띠 총평 2문장 60~90자\n'
+                    '· scores: {"총운": 1~5}\n'
+                    '· years: 위 목록의 모든 출생연도 각각 {"year": 출생연도(4자리 정수), "score": 1~5, "text": 2문장 60~80자 (지루하지 않게 핵심만)}\n'
+                    '· tip: 띠 전체 행동 팁 한 줄 (40자 이내)\n'
+                    '· lucky_color, lucky_color_hex(#RRGGBB), lucky_number(1~99 정수), lucky_item(짧게)')
+        extra = ("\n- 같은 띠라도 출생연도마다 나이와 생활 단계(학생, 사회초년생, 직장인, 중장년, 은퇴 전후 등)가 다르다. "
+                 "각 출생연도의 운세는 그 나이대에 맞는 구체적 상황(학업, 취업, 직장, 육아, 건강관리, 노후 준비 등)으로 "
+                 "서로 완전히 다르게 쓸 것. 출생연도 목록 중 하나라도 빠뜨리면 안 된다.")
+        example = ('{"intro": "블로그 도입 인사 1~2문장 (오늘 날짜/요일 느낌 포함)",\n'
+                   ' "items": [{"key": "띠 이름 그대로", "title": "...", "body": "...", "scores": {...}, '
+                   '"years": [{"year": 1948, "score": 3, "text": "..."}, ...], ...} x ' + str(n) + '개]}')
+        head = f"{date.year}년 {date.month}월 {date.day}일 {wd}요일 기준, 아래 {n}개 띠의 '오늘의 운세'를 출생연도별로 작성해줘."
     else:
-        len_rule = ('· title: 12~22자의 한 줄 요약\n'
+        listing = "\n".join(f"- {s['name']} ({s['prompt_sub']})" for s in signs)
+        if length == "short":
+            rule = ('· title: 12~20자의 한 줄 요약\n· body: 딱 2문장, 공백 포함 70~100자\n'
+                    '· scores: {"총운": 1~5}\n· lucky_color, lucky_color_hex(#RRGGBB), lucky_number(1~99 정수)')
+        else:
+            rule = ('· title: 12~22자의 한 줄 요약\n'
                     '· body: 4~5문장, 공백 포함 200~250자. 구체적인 상황 1~2개(출근길, 점심, 연락, 지출 등)를 넣어 지루하지 않게\n'
-                    '· scores: {"총운","재물","애정","건강","직장"} 각각 1~5 정수\n'
-                    '· tip: 오늘의 행동 팁 한 줄 (40자 이내)\n'
-                    '· lucky_color, lucky_color_hex(#RRGGBB), lucky_number(1~99 정수), lucky_item(행운의 아이템 짧게)')
+                    '· scores: {"총운","재물","애정","건강","직장"} 각각 1~5 정수\n· tip: 오늘의 행동 팁 한 줄 (40자 이내)\n'
+                    '· lucky_color, lucky_color_hex(#RRGGBB), lucky_number(1~99 정수), lucky_item(짧게)')
+        extra = "\n- 총운은 2~5점."
+        example = ('{"intro": "블로그 도입 인사 1~2문장 (오늘 날짜/요일 느낌 포함)",\n'
+                   ' "items": [{"key": "대상 이름 그대로", "title": "...", "body": "...", "scores": {...}, ...} x ' + str(n) + '개]}')
+        head = f"{date.year}년 {date.month}월 {date.day}일 {wd}요일 기준, 아래 {n}개 별자리의 '오늘의 운세'를 작성해줘."
     return f"""너는 네이버 블로그에서 인기 있는 다정한 운세 에디터야.
-{date.year}년 {date.month}월 {date.day}일 {wd}요일 기준, 아래 12개 {kind_label} '오늘의 운세'를 모두 작성해줘.
+{head}
 
 대상:
 {listing}
 
 작성 규칙:
-- 말투는 다정하고 가벼운 ~해요 체, 전체적으로 긍정적이고 따뜻하게.
-- 12개 항목의 문장, 표현, 행운 요소(색/숫자/아이템)가 서로 겹치지 않게 서로 다르게 쓸 것.
-- 의학·투자·법률에 대한 단정적 조언, 불안 조장, 불행 단정 금지. 안 좋은 운도 "~만 조심하면 괜찮아요"처럼 조언으로 마무리.
-- 점수는 12개가 한쪽으로 몰리지 않게 분산 (총운은 2~5점).
-- 이모지·특수기호(♥, ★ 등) 사용 금지. 순수 한글/숫자/기본 문장부호만 사용.
+{common}{extra}
 
 항목별 형식:
-{len_rule}
+{rule}
 
 반드시 아래 JSON만 출력해 (설명, 코드블록 금지):
-{{"intro": "블로그 도입 인사 1~2문장 (오늘 날짜/요일 느낌 포함)",
- "items": [{{"key": "대상 이름 그대로", "title": "...", "body": "...", "scores": {{...}}, ...}}, ...12개]}}"""
+{example}"""
 
 
 def parse_json(text: str):
@@ -529,33 +580,55 @@ def parse_json(text: str):
         return json.loads(m.group(0))
 
 
+def _clamp(v, default=3):
+    try:
+        return max(1, min(5, int(v)))
+    except (TypeError, ValueError):
+        return default
+
+
 def normalize(data, signs, length):
     raw = data.get("items") if isinstance(data, dict) else data
     if not isinstance(raw, list):
         raise ValueError("items 형식 오류")
     by = {norm_key(it.get("key", "")): it for it in raw if isinstance(it, dict)}
-    score_keys = ["총운"] if length == "short" else ["총운", "재물", "애정", "건강", "직장"]
     out = []
     for s in signs:
         it = by.get(norm_key(s["name"]))
         if not it:
             raise ValueError(f"{s['name']} 결과 누락")
         sc_raw = it.get("scores") or {}
-        scores = {}
-        for k in score_keys:
-            try:
-                scores[k] = max(1, min(5, int(sc_raw.get(k, 3))))
-            except (TypeError, ValueError):
-                scores[k] = 3
+        zodiac = bool(s.get("years"))
+        score_keys = ["총운"] if (length == "short" or zodiac) else ["총운", "재물", "애정", "건강", "직장"]
+        scores = {k: _clamp(sc_raw.get(k)) for k in score_keys}
         hx = str(it.get("lucky_color_hex", "")).strip()
-        out.append(dict(
+        rec = dict(
             key=s["name"], title=clean(it.get("title")), body=clean(it.get("body")), scores=scores,
             tip=clean(it.get("tip")), lucky_color=clean(it.get("lucky_color")),
             lucky_color_hex=hx if re.fullmatch(r"#[0-9a-fA-F]{6}", hx) else None,
             lucky_number=clean(it.get("lucky_number")), lucky_item=clean(it.get("lucky_item")),
-        ))
-        if not out[-1]["title"] or not out[-1]["body"]:
+        )
+        if not rec["title"] or not rec["body"]:
             raise ValueError(f"{s['name']} 본문 비어있음")
+        if zodiac:
+            ymap = {}
+            for y in it.get("years") or []:
+                if not isinstance(y, dict):
+                    continue
+                digits = re.sub(r"\D", "", str(y.get("year", "")))
+                if digits:
+                    ymap[int(digits) % 100] = y
+            rec["years"] = []
+            for yr in s["years"]:
+                y = ymap.get(yr % 100)
+                if not y or not clean(y.get("text")):
+                    raise ValueError(f"{s['name']} {yr}년생 운세 누락")
+                rec["years"].append(dict(year=yr, label=f"{yr % 100:02d}년생",
+                                         text=clean(y["text"]), score=_clamp(y.get("score"))))
+            # 같은 띠 안에서 년생별 문장이 복붙된 경우 재시도
+            if len({y["text"] for y in rec["years"]}) < len(rec["years"]):
+                raise ValueError(f"{s['name']} 년생별 문장 중복")
+        out.append(rec)
     return dict(intro=clean(data.get("intro")) if isinstance(data, dict) else "", items=out)
 
 
@@ -564,25 +637,18 @@ def is_quota_error(msg: str) -> bool:
     return any(k in m for k in ("429", "resource_exhausted", "quota", "rate limit", "rate_limit"))
 
 
-def generate_fortunes(api_key, models, kind, length, date):
-    from google import genai
-    from google.genai import types
-
-    signs = get_signs(kind)
-    prompt = build_prompt(kind, length, date, signs)
-    client = genai.Client(api_key=api_key)
-    logs = []
+def _call_chain(client, types, models, prompt, signs, length, logs):
     for m in models:
         for attempt in range(2):
             try:
                 resp = client.models.generate_content(
                     model=m, contents=prompt,
                     config=types.GenerateContentConfig(
-                        response_mime_type="application/json", temperature=1.0, max_output_tokens=16384),
+                        response_mime_type="application/json", temperature=1.0, max_output_tokens=32768),
                 )
                 data = normalize(parse_json(resp.text), signs, length)
                 logs.append(f"[{m}] 성공")
-                return data, m, logs
+                return data, m
             except Exception as e:  # noqa
                 msg = f"{type(e).__name__}: {str(e)[:260]}"
                 logs.append(f"[{m}] 시도 {attempt + 1} 실패 - {msg}")
@@ -590,6 +656,27 @@ def generate_fortunes(api_key, models, kind, length, date):
                 if is_quota_error(msg) or "404" in msg or "NOT_FOUND" in msg:
                     break
     raise RuntimeError("\n".join(logs))
+
+
+def generate_fortunes(api_key, models, kind, length, date, progress=None):
+    from google import genai
+    from google.genai import types
+
+    signs = get_signs(kind)
+    # 띠별은 12띠 x 년생별 문장이라 분량이 많아 6개씩 나눠서 생성 (잘림 방지)
+    chunks = [signs[i:i + 6] for i in range(0, len(signs), 6)] if kind == "zodiac" else [signs]
+    client = genai.Client(api_key=api_key)
+    logs, items, intro, used = [], [], "", []
+    for ci, ch in enumerate(chunks):
+        if progress:
+            progress(ci, len(chunks))
+        prompt = build_prompt(kind, length, date, ch)
+        data, m = _call_chain(client, types, models, prompt, ch, length, logs)
+        items += data["items"]
+        intro = intro or data["intro"]
+        if m not in used:
+            used.append(m)
+    return dict(intro=intro, items=items), " + ".join(used), logs
 
 
 # ───────────────────────── 블로그 본문 텍스트 ─────────────────────────
@@ -604,6 +691,8 @@ def blog_text(res, kind, length, date, blog_name):
         out.append(f"■ {s['name']} ({s['sub']})")
         out.append(it["title"])
         out.append(it["body"])
+        for y in it.get("years", []):
+            out.append(f"· {y['label']}: {y['text']}")
         if length == "long" and it.get("tip"):
             out.append(f"TIP) {it['tip']}")
         lucky = f"행운의 색 {it['lucky_color']} / 행운의 숫자 {it['lucky_number']}"
@@ -684,13 +773,18 @@ def main():
             st.error("Gemini API Key를 입력해주세요.")
         else:
             models = [m for m in (m1.strip(), m2.strip()) if m]
+            bar = st.progress(0.0, text="운세를 쓰는 중이에요...")
             with st.spinner("운세를 쓰는 중이에요..."):
                 try:
-                    data, used, logs = generate_fortunes(api_key, models, kind, length, date)
+                    data, used, logs = generate_fortunes(
+                        api_key, models, kind, length, date,
+                        progress=lambda i, n: bar.progress(i / n, text=f"운세를 쓰는 중이에요... ({i + 1}/{n})"))
+                    bar.empty()
                     st.session_state["gen_counter"] += 1
                     st.session_state["results"][rkey] = dict(data=data, model=used, logs=logs,
                                                              gid=st.session_state["gen_counter"])
                 except Exception as e:
+                    bar.empty()
                     st.error("운세 생성에 실패했어요. 아래 로그를 확인해주세요.")
                     st.code(str(e))
 
@@ -716,6 +810,9 @@ def main():
         it = dict(it)
         it["title"] = st.session_state.get(f"t_{gid}_{i}", it["title"])
         it["body"] = st.session_state.get(f"b_{gid}_{i}", it["body"])
+        if it.get("years"):
+            it["years"] = [dict(y, text=st.session_state.get(f"y_{gid}_{i}_{j}", y["text"]))
+                           for j, y in enumerate(it["years"])]
         items.append(it)
 
     base_ctx = dict(theme=theme_name, length=length, date_label=date_label, heading=heading,
@@ -754,7 +851,10 @@ def main():
                                mime="image/jpeg", key=f"dl_{gid}_{i}", use_container_width=True)
             with st.expander("문구 수정"):
                 st.text_input("한 줄 제목", value=data["items"][i]["title"], key=f"t_{gid}_{i}")
-                st.text_area("본문", value=data["items"][i]["body"], key=f"b_{gid}_{i}", height=160)
+                st.text_area("본문" if not it.get("years") else "띠 총평", value=data["items"][i]["body"],
+                             key=f"b_{gid}_{i}", height=110)
+                for j, y in enumerate(data["items"][i].get("years", [])):
+                    st.text_area(f"{y['label']}", value=y["text"], key=f"y_{gid}_{i}_{j}", height=100)
 
 
 if __name__ == "__main__":
